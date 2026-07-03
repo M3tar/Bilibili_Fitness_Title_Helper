@@ -30,7 +30,7 @@ document.addEventListener('DOMContentLoaded', function() {
     let showChen = false;
 
     let selectedTrainer = '祖嘉泽';
-    let selectedAerobic = '手臂核心';
+    let selectedAerobic = '古法健身';
     let selectedTime = '晚间';
     let titleSource = 'default';
     let activeFillRunId = null;
@@ -65,7 +65,7 @@ document.addEventListener('DOMContentLoaded', function() {
     const ZHANG_TRAINING_OPTIONS_BY_DAY = {
         2: ['古法健身', '手臂训练'],
         4: ['古法健身', '核心肌力'],
-        5: ['手臂核心', '有氧双冠', '沉浸有氧']
+        5: ['古法健身', '手臂核心', '有氧双冠', '沉浸有氧']
     };
 
     function setTitleSource(source, detail) {
@@ -1099,7 +1099,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 2: '手臂训练',
                 3: '肩背肌力',
                 4: '核心肌力',
-                5: '有氧双冠'
+                5: '古法健身'
             }
         };
         return trainingMaps[trainer]?.[weekDay] || '';
@@ -1122,7 +1122,6 @@ document.addEventListener('DOMContentLoaded', function() {
         if (
             selectedTrainer === '张峰' &&
             selectedDate &&
-            [2, 4].includes(selectedDate.getDay()) &&
             getSelectedZhangTrainingType(selectedDate.getDay()) === '古法健身'
         ) {
             return ZHANG_GUFA_COVER_CONFIG;
