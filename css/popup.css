@@ -613,6 +613,13 @@ button:disabled {
     gap: 8px;
 }
 
+.collection-note {
+    margin-top: 6px;
+    color: #6b7280;
+    font-size: 11px;
+    line-height: 1.45;
+}
+
 .trainer-label-row {
     margin-bottom: 6px;
 }

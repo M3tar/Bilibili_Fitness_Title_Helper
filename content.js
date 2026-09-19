@@ -220,9 +220,6 @@
             ...eventOptions,
             buttons: 0
         }));
-        if (typeof element.click === 'function') {
-            element.click();
-        }
     }
 
     function clickElement(element) {
@@ -306,7 +303,7 @@
                     role === 'option' ||
                     role === 'menuitem' ||
                     current.hasAttribute('aria-selected') ||
-                    className.includes('option') ||
+                    /(^|[\s_-])option([\s_-]|$)/.test(className) ||
                     className.includes('select-option') ||
                     className.includes('select-item') ||
                     className.includes('dropdown-item') ||
@@ -361,7 +358,7 @@
         }
 
         element.focus?.();
-        ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach((eventName) => {
+        ['pointerdown', 'mousedown', 'pointerup', 'mouseup'].forEach((eventName) => {
             const EventConstructor = eventName.startsWith('pointer') ? PointerEvent : MouseEvent;
             element.dispatchEvent(new EventConstructor(eventName, {
                 bubbles: true,
@@ -371,7 +368,17 @@
                 buttons: eventName.endsWith('down') ? 1 : 0
             }));
         });
-        element.click?.();
+        if (typeof element.click === 'function') {
+            element.click();
+        } else {
+            element.dispatchEvent(new MouseEvent('click', {
+                bubbles: true,
+                cancelable: true,
+                view: window,
+                button: 0,
+                buttons: 0
+            }));
+        }
     }
 
     function dispatchSelectionCommitEvents(control) {
@@ -439,16 +446,31 @@
             return '';
         }
 
-        const selectRoot = control.closest?.('.bcc-select, [role="combobox"], [aria-haspopup]') || control;
+        const selectRoot = control.closest?.('.bcc-select, .selector-container, .video-season-select, [role="combobox"], [aria-haspopup]') || control;
+        const controlClassName = String(control.className || '').toLowerCase();
+        const controlLooksLikeDisplay = /selection|selected|select-value|placeholder/.test(controlClassName) &&
+            !/option|dropdown|menu|popover|popper/.test(controlClassName);
         const targets = [
-            control,
-            selectRoot.querySelector?.('.bcc-select-input-wrap'),
+            selectRoot.querySelector?.('.season-enter-text-name'),
+            selectRoot.querySelector?.('.select-item-cont.select-item-cont-inserted'),
+            selectRoot.querySelector?.('.select-item-cont'),
             selectRoot.querySelector?.('.bcc-select-selection-item'),
+            selectRoot.querySelector?.('[class*="selection-item"]'),
+            selectRoot.querySelector?.('[class*="selected-value"]'),
+            selectRoot.querySelector?.('[class*="select-value"]'),
+            selectRoot.querySelector?.('[class*="selection"]'),
             selectRoot.querySelector?.('.bcc-select-selector'),
-            selectRoot.querySelector?.('input')
+            selectRoot.querySelector?.('.bcc-select-input-wrap input'),
+            selectRoot.querySelector?.('input'),
+            control.matches?.('input, textarea, button, [role="combobox"]') || controlLooksLikeDisplay ? control : null
         ].filter(Boolean);
 
         for (const target of targets) {
+            const classChain = getClassChain(target, 3);
+            if (/option-list|options|dropdown|menu|popover|popper/.test(classChain)) {
+                continue;
+            }
+
             const value = normalizeText([
                 target.value,
                 target.textContent,
@@ -462,6 +484,66 @@
         }
 
         return '';
+    }
+
+    function getDisclosureControl(text) {
+        const expected = normalizeText(text);
+        const elements = Array.from(document.querySelectorAll('button, [role="button"], div, span'));
+
+        return elements
+            .map((element) => {
+                if (!isVisible(element)) {
+                    return null;
+                }
+
+                const value = normalizeText(element.textContent);
+                if (!value.startsWith(expected) || value.length > 80) {
+                    return null;
+                }
+
+                const hasMatchingChild = Array.from(element.children).some((child) => {
+                    return normalizeText(child.textContent).startsWith(expected);
+                });
+                if (hasMatchingChild) {
+                    return null;
+                }
+
+                const clickable = element.closest?.('button, [role="button"]') || element;
+                const tagBonus = clickable.matches?.('button, [role="button"]') ? -100 : 0;
+                return {
+                    element: clickable,
+                    score: value.length + tagBonus
+                };
+            })
+            .filter(Boolean)
+            .sort((a, b) => a.score - b.score)[0]?.element || null;
+    }
+
+    async function revealField(labelText) {
+        let container = getFieldContainer(labelText);
+        let control = findClickableControl(container, labelText);
+        if (control) {
+            return { container, control };
+        }
+
+        const moreSettings = getDisclosureControl('更多设置');
+        if (moreSettings) {
+            clickElement(moreSettings);
+            await delay(350);
+        }
+
+        const revealed = await waitFor(() => {
+            container = getFieldContainer(labelText);
+            control = findClickableControl(container, labelText);
+            return control ? { container, control } : null;
+        }, 1400);
+
+        if (revealed?.control) {
+            revealed.control.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+            await delay(80);
+        }
+
+        return revealed || { container, control };
     }
 
     function isBccOptionSelected(control, optionText) {
@@ -585,23 +667,41 @@
     }
 
     function isInUploadTagArea(element) {
-        const text = getAncestorText(element, 8);
-        return text.includes('推荐标签') || text.includes('参与话题') || text.includes('还可以添加') || text.includes('按回车');
+        let current = element;
+
+        for (let i = 0; i < 5 && current && current !== document.body && current !== document.documentElement; i++) {
+            const text = normalizeText(current.textContent);
+            if (text.includes('推荐标签') || text.includes('参与话题') || text.includes('还可以添加') || text.includes('按回车')) {
+                return true;
+            }
+            current = current.parentElement;
+        }
+
+        return false;
     }
 
     function findControlNearLabel(labelText) {
-        const label = findLabelElement(labelText);
-        const labelRect = getElementRect(label);
-        if (!labelRect) {
+        const labels = findLabelElements(labelText);
+        if (labels.length === 0) {
             return null;
         }
 
-        const labelCenterY = getRectCenterY(labelRect);
         const elements = Array.from(document.querySelectorAll('input, textarea, button, [role="combobox"], [aria-haspopup], div, span'));
 
-        return elements
-            .map((element) => {
+        return labels
+            .flatMap((label) => {
+                const labelRect = getElementRect(label);
+                if (!labelRect) {
+                    return [];
+                }
+
+                const labelCenterY = getRectCenterY(labelRect);
+                return elements.map((element) => {
                 if (!isVisible(element) || element.disabled) {
+                    return null;
+                }
+
+                if (element === label || element.contains(label) || label.contains(element)) {
                     return null;
                 }
 
@@ -624,20 +724,22 @@
 
                 const horizontalDistance = Math.max(0, rect.left - labelRect.right);
                 const dropdownBonus = isDropdownControl(element) ? -80 : 0;
+                const selectorBonus = String(element.className || '').toLowerCase().includes('selector-container') ? -120 : 0;
                 const textPenalty = text.length > 40 ? 80 : 0;
                 const rowPenalty = verticalDistance * 4;
-                const score = rowPenalty + horizontalDistance + textPenalty + dropdownBonus;
+                const score = rowPenalty + horizontalDistance + textPenalty + dropdownBonus + selectorBonus;
 
                 return {
                     element,
                     score
                 };
+                });
             })
             .filter(Boolean)
             .sort((a, b) => a.score - b.score)[0]?.element || null;
     }
 
-    function findLabelElement(labelText) {
+    function findLabelElements(labelText) {
         const expected = normalizeText(labelText);
         const elements = Array.from(document.querySelectorAll('label, span, div, p'));
 
@@ -667,7 +769,12 @@
                 };
             })
             .filter(Boolean)
-            .sort((a, b) => a.score - b.score)[0]?.element || null;
+            .sort((a, b) => a.score - b.score)
+            .map((item) => item.element);
+    }
+
+    function findLabelElement(labelText) {
+        return findLabelElements(labelText)[0] || null;
     }
 
     function findDeclarationFieldContainer() {
@@ -799,7 +906,7 @@
                 current = current.parentElement;
             }
 
-            Array.from(control.querySelectorAll?.('input, button, [role="combobox"], [aria-haspopup], .bcc-select, .bcc-select-input, .bcc-select-selector') || [])
+            Array.from(control.querySelectorAll?.('input, button, [role="combobox"], [aria-haspopup], .bcc-select, .selector-container, .bcc-select-input, .bcc-select-selector') || [])
                 .filter(isVisible)
                 .forEach((element) => {
                     targets.push(element);
@@ -890,12 +997,13 @@
     function getPrimaryDropdownTarget(control) {
         return getDropdownOpenTargets(control).find((target) => {
             const className = String(target.className || '').toLowerCase();
-            return className.includes('bcc-select') && !className.includes('input-wrap');
+            return (className.includes('bcc-select') || className.includes('selector-container')) &&
+                !className.includes('input-wrap');
         }) || control;
     }
 
     function getSelectRoot(control) {
-        return control?.closest?.('.bcc-select, [role="combobox"], [aria-haspopup]') || control;
+        return control?.closest?.('.bcc-select, .selector-container, .video-season-select, [role="combobox"], [aria-haspopup]') || control;
     }
 
     function findBccSelectOption(control, optionText) {
@@ -1134,7 +1242,10 @@
                         return null;
                     }
 
-                    candidateElement = findChildTextElement(element, expected) || element;
+                    candidateElement = findChildTextElement(element, expected);
+                    if (!candidateElement) {
+                        return null;
+                    }
                 }
 
                 if (normalizeText(candidateElement.textContent) !== expected && !canContainSelectOptions) {
@@ -1154,7 +1265,7 @@
                 if (!rect) {
                     return null;
                 }
-                if ((field === 'category' || field === 'declaration') && controlRect) {
+                if ((field === 'category' || field === 'declaration' || field === 'collection') && controlRect) {
                     const isInsideControl = rect.top >= controlRect.top - 2 &&
                         rect.bottom <= controlRect.bottom + 2 &&
                         rect.left >= controlRect.left - 2 &&
@@ -1170,11 +1281,18 @@
                     }
                 }
 
-                const excludedClass = /label-item|topic|tag|recommend/.test(classChain);
-                if ((field === 'category' || field === 'declaration') && excludedClass) {
+                const optionLike = /option|dropdown|select|menu|cascader|popover|popper|label-item/.test(classChain) ||
+                    candidateElement.getAttribute?.('role') === 'option' ||
+                    candidateElement.hasAttribute?.('aria-selected');
+                if ((field === 'category' || field === 'declaration' || field === 'collection') && !optionLike) {
                     return null;
                 }
-                const optionLikeBonus = /option|dropdown|select|menu|cascader|popover|popper/.test(classChain) ? -300 : 0;
+
+                const excludedClass = /topic|tag|recommend/.test(classChain);
+                if ((field === 'category' || field === 'declaration' || field === 'collection') && excludedClass) {
+                    return null;
+                }
+                const optionLikeBonus = optionLike ? -300 : 0;
                 const belowControlBonus = controlRect && rect.top >= controlRect.top - 40 ? -80 : 0;
                 const yDistance = controlRect ? Math.abs(rect.top - controlRect.bottom) : rect.top;
                 const xDistance = controlRect ? Math.abs((rect.left + rect.width / 2) - controlCenterX) : 0;
@@ -1221,7 +1339,8 @@
     }
 
     async function selectFieldOption(labelText, optionText, field, successMessage) {
-        const container = getFieldContainer(labelText);
+        const revealedField = await revealField(labelText);
+        const container = revealedField.container;
         if (!container) {
             return {
                 field,
@@ -1230,7 +1349,7 @@
             };
         }
 
-        let control = findClickableControl(container, labelText);
+        let control = revealedField.control || findClickableControl(container, labelText);
         if (!control) {
             return {
                 field,
@@ -1239,9 +1358,11 @@
             };
         }
 
-        const alreadyShowsOption = field === 'declaration'
-            ? getSelectDisplayText(control).includes(optionText)
-            : getControlText(control).includes(optionText);
+        control.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+        await delay(80);
+
+        const usesSelectDisplayText = ['declaration', 'category', 'collection'].includes(field);
+        const alreadyShowsOption = getSelectDisplayText(control).includes(optionText);
         if (alreadyShowsOption && field !== 'declaration') {
             return {
                 field,
@@ -1283,19 +1404,17 @@
         }
 
         await clickOptionElement(option, optionText);
-        await delay(250);
-        if (field === 'declaration') {
+        await delay(350);
+        if (usesSelectDisplayText) {
             dispatchSelectionCommitEvents(control);
-            await delay(120);
+            await delay(180);
         }
 
         const nextContainer = getFieldContainer(labelText) || container;
         const nextControl = findClickableControl(nextContainer, labelText) || control;
-        const confirmedText = field === 'declaration'
-            ? getSelectDisplayText(nextControl)
-            : getControlText(nextControl);
+        const confirmedText = getSelectDisplayText(nextControl);
         const isConfirmed = confirmedText.includes(optionText) ||
-            (field === 'declaration' && isBccOptionSelected(nextControl, optionText));
+            (usesSelectDisplayText && isBccOptionSelected(nextControl, optionText));
         if (!isConfirmed) {
             return {
                 field,
@@ -1350,29 +1469,86 @@
         tagInput.dispatchEvent(new Event('change', { bubbles: true }));
     }
 
+    function findRecommendedTag(tagName) {
+        const expected = normalizeText(tagName);
+        return Array.from(document.querySelectorAll('button, div, span, li, p'))
+            .filter((element) => {
+                if (!isVisible(element) || normalizeText(element.textContent) !== expected) {
+                    return false;
+                }
+
+                let current = element.parentElement;
+                for (let i = 0; i < 4 && current; i++) {
+                    const text = normalizeText(current.textContent);
+                    if (text.includes('推荐标签')) {
+                        return true;
+                    }
+                    current = current.parentElement;
+                }
+                return false;
+            })
+            .sort((a, b) => {
+                const aRect = a.getBoundingClientRect();
+                const bRect = b.getBoundingClientRect();
+                return (aRect.width * aRect.height) - (bRect.width * bRect.height);
+            })[0] || null;
+    }
+
     function getTagNameFromText(text) {
         return normalizeText(text).replace(/[×xX]\s*$/g, '').trim();
     }
 
+    function isTagCloseControl(element) {
+        const text = normalizeText(element.textContent);
+        const className = String(element.className || '').toLowerCase();
+        const tagName = element.tagName?.toLowerCase();
+        const compactOwner = [element.parentElement, element.parentElement?.parentElement]
+            .find((candidate) => {
+                const candidateText = normalizeText(candidate?.textContent);
+                return candidateText.length > 0 && candidateText.length <= 12;
+            });
+        const isCompactIcon = (tagName === 'svg' || tagName === 'img') &&
+            Boolean(compactOwner);
+        return text === '×' ||
+            className.includes('close') ||
+            className.includes('delete') ||
+            className.includes('remove') ||
+            isCompactIcon;
+    }
+
+    function getTagCloseControls(element) {
+        return Array.from(element.querySelectorAll('button, i, svg, img, span'))
+            .filter((candidate) => isVisible(candidate) && isTagCloseControl(candidate));
+    }
+
+    function getTagNameFromElement(element) {
+        const clone = element.cloneNode(true);
+        Array.from(clone.querySelectorAll('button, i, svg, img, span')).forEach((candidate) => {
+            if (isTagCloseControl(candidate)) {
+                candidate.remove();
+            }
+        });
+        return getTagNameFromText(clone.textContent);
+    }
+
     function getExistingTagChips(tagContainer) {
         const seen = new Set();
-        return Array.from(tagContainer.querySelectorAll('button, div, span'))
+        return Array.from(tagContainer.querySelectorAll('button, div, span, li'))
             .map((element) => {
                 if (!isVisible(element)) {
                     return null;
                 }
 
-                const rawText = normalizeText(element.textContent);
-                const tagName = getTagNameFromText(rawText);
-                const classChain = getClassChain(element, 4);
+                const closeControls = getTagCloseControls(element);
+                if (closeControls.length !== 1) {
+                    return null;
+                }
 
+                const tagName = getTagNameFromElement(element);
                 if (!tagName || tagName.length > 12) {
                     return null;
                 }
                 if (tagName.includes('标签') || tagName.includes('回车') || tagName.includes('添加')) {
-                    return null;
-                }
-                if (!rawText.includes('×') && !/tag|chip|label/.test(classChain)) {
                     return null;
                 }
 
@@ -1398,32 +1574,143 @@
     }
 
     function findTagRemoveControl(chip) {
-        const closeControl = Array.from(chip.querySelectorAll('button, i, svg, span'))
-            .find((element) => {
-                if (!isVisible(element)) {
-                    return false;
-                }
-
-                const text = normalizeText(element.textContent);
-                const className = String(element.className || '').toLowerCase();
-                return text === '×' ||
-                    className.includes('close') ||
-                    className.includes('delete') ||
-                    className.includes('remove');
-            });
+        const closeControl = getTagCloseControls(chip)[0];
 
         return closeControl || chip;
     }
 
-    async function removeUnexpectedTags(tagContainer, desiredTags) {
+    function dispatchTagBackspace(tagInput) {
+        tagInput.focus();
+        clearTagInput(tagInput);
+        tagInput.dispatchEvent(new KeyboardEvent('keydown', {
+            bubbles: true,
+            cancelable: true,
+            key: 'Backspace',
+            code: 'Backspace',
+            keyCode: 8,
+            which: 8
+        }));
+        tagInput.dispatchEvent(new KeyboardEvent('keyup', {
+            bubbles: true,
+            cancelable: true,
+            key: 'Backspace',
+            code: 'Backspace',
+            keyCode: 8,
+            which: 8
+        }));
+    }
+
+    function getCurrentTagNames(tagContainer) {
+        return getExistingTagChips(tagContainer).map((chip) => chip.tagName);
+    }
+
+    function getTagSignature(tagNames) {
+        return [...tagNames].sort().join('\u0000');
+    }
+
+    function hasExactTags(tagNames, desiredTags) {
+        return tagNames.length === desiredTags.length &&
+            getTagSignature(tagNames) === getTagSignature(desiredTags);
+    }
+
+    function hasDuplicateTagNames(tagNames) {
+        return new Set(tagNames).size !== tagNames.length;
+    }
+
+    async function waitForTagStateChange(tagContainer, previousTags, timeout = 1400) {
+        const previousSignature = getTagSignature(previousTags);
+        return waitFor(() => {
+            const currentTags = getCurrentTagNames(tagContainer);
+            return currentTags.length !== previousTags.length ||
+                getTagSignature(currentTags) !== previousSignature;
+        }, timeout, 70);
+    }
+
+    async function removeUnexpectedTagsByKeyboard(tagContainer, tagInput, desiredSet) {
+        const initialTagCount = getExistingTagChips(tagContainer).length;
+        let remainingSteps = Math.max(initialTagCount * 4, 4);
+
+        while (remainingSteps > 0) {
+            remainingSteps -= 1;
+            const currentTags = getCurrentTagNames(tagContainer);
+            if (!currentTags.some((tag) => !desiredSet.has(tag))) {
+                return true;
+            }
+
+            dispatchTagBackspace(tagInput);
+            let changed = await waitForTagStateChange(tagContainer, currentTags, 280);
+            if (!changed) {
+                dispatchTagBackspace(tagInput);
+                changed = await waitForTagStateChange(tagContainer, currentTags, 1500);
+            }
+
+            if (!changed) {
+                return false;
+            }
+        }
+
+        return !getCurrentTagNames(tagContainer)
+            .some((tag) => !desiredSet.has(tag));
+    }
+
+    async function removeUnexpectedTags(tagContainer, tagInput, desiredTags) {
         const desiredSet = new Set(desiredTags);
         const chips = getExistingTagChips(tagContainer);
         const unexpectedChips = chips.filter((chip) => !desiredSet.has(chip.tagName));
 
         for (const chip of unexpectedChips) {
+            const tagWasRemoved = () => {
+                return !getExistingTagChips(tagContainer)
+                    .some((currentChip) => currentChip.tagName === chip.tagName);
+            };
+
             clickElement(findTagRemoveControl(chip.element));
-            await delay(120);
+            await waitFor(tagWasRemoved, 900, 80);
         }
+
+        const stillHasUnexpectedTags = getExistingTagChips(tagContainer)
+            .some((chip) => !desiredSet.has(chip.tagName));
+        if (stillHasUnexpectedTags) {
+            await removeUnexpectedTagsByKeyboard(tagContainer, tagInput, desiredSet);
+        }
+    }
+
+    function dispatchTagEnter(tagInput, tag) {
+        tagInput.focus();
+        setNativeValue(tagInput, tag);
+        tagInput.dispatchEvent(new Event('input', { bubbles: true }));
+        ['keydown', 'keypress', 'keyup'].forEach((eventName) => {
+            tagInput.dispatchEvent(new KeyboardEvent(eventName, {
+                bubbles: true,
+                cancelable: true,
+                key: 'Enter',
+                code: 'Enter',
+                keyCode: 13,
+                which: 13
+            }));
+        });
+    }
+
+    async function addTagAndWait(tagContainer, tagInput, tag) {
+        const initialCount = getCurrentTagNames(tagContainer)
+            .filter((currentTag) => currentTag === tag).length;
+        const tagWasAdded = () => {
+            return getCurrentTagNames(tagContainer)
+                .filter((currentTag) => currentTag === tag).length > initialCount;
+        };
+        const recommendedTag = findRecommendedTag(tag);
+
+        if (recommendedTag) {
+            clickElement(recommendedTag);
+            if (await waitFor(tagWasAdded, 1800, 80)) {
+                return true;
+            }
+        }
+
+        dispatchTagEnter(tagInput, tag);
+        const added = await waitFor(tagWasAdded, 1600, 80);
+        clearTagInput(tagInput);
+        return Boolean(added);
     }
 
     async function setTags(tags) {
@@ -1446,44 +1733,55 @@
         }
 
         const tagContainer = getTagInputContainer(tagInput);
-        await removeUnexpectedTags(tagContainer, desiredTags);
-        const existingText = normalizeText(tagContainer.textContent);
-        const missingTags = desiredTags.filter((tag) => !existingText.includes(tag));
 
-        if (missingTags.length === 0) {
-            clearTagInput(tagInput);
-            return {
-                field: 'tags',
-                success: true,
-                message: `已设置标签：${desiredTags.join('、')}`
-            };
+        for (let round = 0; round < 3; round++) {
+            let currentTags = getCurrentTagNames(tagContainer);
+            if (hasExactTags(currentTags, desiredTags)) {
+                break;
+            }
+
+            if (hasDuplicateTagNames(currentTags)) {
+                await removeUnexpectedTagsByKeyboard(tagContainer, tagInput, new Set());
+            } else {
+                await removeUnexpectedTags(tagContainer, tagInput, desiredTags);
+            }
+
+            currentTags = getCurrentTagNames(tagContainer);
+            const existingTagSet = new Set(currentTags);
+            const missingTags = desiredTags.filter((tag) => !existingTagSet.has(tag));
+            for (const tag of missingTags) {
+                await addTagAndWait(tagContainer, tagInput, tag);
+            }
+
+            const converged = await waitFor(() => {
+                return hasExactTags(getCurrentTagNames(tagContainer), desiredTags);
+            }, 1800, 90);
+            if (converged) {
+                break;
+            }
         }
 
-        for (const tag of missingTags) {
-            tagInput.focus();
-            setNativeValue(tagInput, tag);
-            tagInput.dispatchEvent(new Event('input', { bubbles: true }));
-            tagInput.dispatchEvent(new KeyboardEvent('keydown', {
-                bubbles: true,
-                cancelable: true,
-                key: 'Enter',
-                code: 'Enter',
-                keyCode: 13,
-                which: 13
-            }));
-            tagInput.dispatchEvent(new KeyboardEvent('keyup', {
-                bubbles: true,
-                cancelable: true,
-                key: 'Enter',
-                code: 'Enter',
-                keyCode: 13,
-                which: 13
-            }));
-            await delay(180);
-            clearTagInput(tagInput);
-        }
+        clearTagInput(tagInput);
 
         tagInput.blur();
+
+        const finalTags = getCurrentTagNames(tagContainer);
+        const finalTagSet = new Set(finalTags);
+        const missingFinalTags = desiredTags.filter((tag) => !finalTagSet.has(tag));
+        const unexpectedFinalTags = finalTags.filter((tag) => !desiredTags.includes(tag));
+        const hasDuplicateTags = finalTagSet.size !== finalTags.length;
+
+        if (missingFinalTags.length > 0 || unexpectedFinalTags.length > 0 || hasDuplicateTags) {
+            return {
+                field: 'tags',
+                success: false,
+                message: `标签未确认设置完成，请手动检查（当前：${finalTags.join('、') || '无'}）`,
+                debug: [
+                    `缺少：${missingFinalTags.join('、') || '无'}`,
+                    `多余：${unexpectedFinalTags.join('、') || '无'}`
+                ]
+            };
+        }
 
         return {
             field: 'tags',
@@ -1923,6 +2221,16 @@
                 payload.category,
                 'category',
                 `已选择分区：${payload.category}`
+            ));
+        }
+
+        if (payload?.collection) {
+            emitProgress('collection', '正在选择合集...', 'notice-line');
+            pushResult('collection', await selectFieldOption(
+                '加入合集',
+                payload.collection,
+                'collection',
+                `已选择合集：${payload.collection}`
             ));
         }
 

@@ -23,6 +23,7 @@ document.addEventListener('DOMContentLoaded', function() {
     const timeButtons = document.querySelectorAll('.time-button');
     const timeGroup = document.getElementById('timeGroup');
     const aerobicGroup = document.getElementById('aerobicGroup');
+    const collectionNote = document.getElementById('collectionNote');
 
     let currentDate = new Date();
     let selectedDate = new Date();
@@ -169,7 +170,7 @@ document.addEventListener('DOMContentLoaded', function() {
         }
 
         if (trainer === '张峰') {
-            const trainingType = getSelectedZhangTrainingType(weekDay);
+            const trainingType = getCurrentTrainingType();
             return `「${dateStr}｜${trainingType}」张峰-Give Me Five 直播回放录屏完整版`;
         }
 
@@ -186,6 +187,7 @@ document.addEventListener('DOMContentLoaded', function() {
     function refreshControls() {
         syncTimeButtons();
         updateAerobicGroup();
+        updateCollectionNote();
         refreshPreview();
     }
 
@@ -277,6 +279,7 @@ document.addEventListener('DOMContentLoaded', function() {
             title: '标题',
             declaration: '声明',
             category: '分区',
+            collection: '合集',
             tags: '标签',
             cover: '封面'
         };
@@ -424,6 +427,14 @@ document.addEventListener('DOMContentLoaded', function() {
         } else {
             aerobicGroup.classList.add('hidden');
         }
+    }
+
+    function updateCollectionNote() {
+        if (!collectionNote) {
+            return;
+        }
+
+        collectionNote.classList.toggle('hidden', selectedTrainer !== '张峰');
     }
 
     // 初始化trainer状态
@@ -758,7 +769,7 @@ document.addEventListener('DOMContentLoaded', function() {
         }
 
         if (selectedTrainer === '张峰') {
-            const trainingType = getSelectedZhangTrainingType(weekDay);
+            const trainingType = getCurrentTrainingType();
             return {
                 text: trainingType ? `训练类型：${trainingType}` : '训练类型：未配置',
                 type: 'notice-line'
@@ -1065,6 +1076,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 runId: activeFillRunId,
                 title,
                 cover: getCoverConfig(),
+                collection: getCollectionName(),
                 ...DEFAULT_FILL_CONFIG
             }, (response) => {
                 fillBtn.disabled = false;
@@ -1118,11 +1130,46 @@ document.addEventListener('DOMContentLoaded', function() {
         return getTrainingType('张峰', weekDay);
     }
 
+    function getCurrentTrainingType() {
+        if (!selectedDate) {
+            return '';
+        }
+
+        if (selectedTrainer === '张峰') {
+            return getSelectedZhangTrainingType(selectedDate.getDay());
+        }
+
+        return getTrainingType(selectedTrainer, selectedDate.getDay());
+    }
+
+    function getCollectionName() {
+        if (!selectedDate) {
+            return null;
+        }
+
+        const year = selectedDate.getFullYear();
+        if (selectedTrainer === '祖嘉泽') {
+            return `「完整版」祖嘉泽·有氧健身（${year}）`;
+        }
+
+        if (selectedTrainer !== '张峰') {
+            return null;
+        }
+
+        const trainingType = getCurrentTrainingType();
+        if (!trainingType) {
+            return null;
+        }
+
+        const collectionType = trainingType === '古法健身' ? '古法健身' : '力量训练';
+        return `「完整版」张峰·${collectionType}（${year}）`;
+    }
+
     function getCoverConfig() {
         if (
             selectedTrainer === '张峰' &&
             selectedDate &&
-            getSelectedZhangTrainingType(selectedDate.getDay()) === '古法健身'
+            getCurrentTrainingType() === '古法健身'
         ) {
             return ZHANG_GUFA_COVER_CONFIG;
         }
