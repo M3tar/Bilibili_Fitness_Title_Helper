@@ -2,6 +2,9 @@
     const DETECT_MESSAGE_TYPE = 'GET_UPLOAD_TITLE_CANDIDATES';
     const FILL_MESSAGE_TYPE = 'FILL_UPLOAD_FORM';
     const FILL_PROGRESS_MESSAGE_TYPE = 'FILL_UPLOAD_PROGRESS';
+    const COVER_UPLOAD_WATCH_EVENT = 'BILIBILI_FITNESS_COVER_UPLOAD_WATCH';
+    const COVER_UPLOAD_ACK_EVENT = 'BILIBILI_FITNESS_COVER_UPLOAD_ACK';
+    const COVER_UPLOAD_RESULT_EVENT = 'BILIBILI_FITNESS_COVER_UPLOAD_RESULT';
     const DATE_PATTERN = /\d{4}-\d{2}-\d{2}/;
 
     function isVisible(element) {
@@ -471,12 +474,8 @@
                 continue;
             }
 
-            const value = normalizeText([
-                target.value,
-                target.textContent,
-                target.getAttribute?.('title'),
-                target.getAttribute?.('aria-label')
-            ].filter(Boolean).join(' '));
+            const value = normalizeText(target.value || target.textContent ||
+                target.getAttribute?.('title') || target.getAttribute?.('aria-label'));
 
             if (value) {
                 return value;
@@ -1362,7 +1361,8 @@
         await delay(80);
 
         const usesSelectDisplayText = ['declaration', 'category', 'collection'].includes(field);
-        const alreadyShowsOption = getSelectDisplayText(control).includes(optionText);
+        const alreadyShowsOption = field === 'category' ? getSelectDisplayText(control) === optionText :
+            getSelectDisplayText(control).includes(optionText);
         if (alreadyShowsOption && field !== 'declaration') {
             return {
                 field,
@@ -1413,8 +1413,8 @@
         const nextContainer = getFieldContainer(labelText) || container;
         const nextControl = findClickableControl(nextContainer, labelText) || control;
         const confirmedText = getSelectDisplayText(nextControl);
-        const isConfirmed = confirmedText.includes(optionText) ||
-            (usesSelectDisplayText && isBccOptionSelected(nextControl, optionText));
+        const isConfirmed = field === 'category' ? confirmedText === optionText :
+            confirmedText.includes(optionText) || (usesSelectDisplayText && isBccOptionSelected(nextControl, optionText));
         if (!isConfirmed) {
             return {
                 field,
@@ -1839,17 +1839,32 @@
         if (contextLower.includes('cover') || contextLower.includes('poster') || contextLower.includes('thumbnail')) {
             score += 6;
         }
+        if (/本地上传|上传图片|上传封面|选择图片|自定义封面/.test(context)) {
+            score += 12;
+        }
+        if (/默认截图|视频截图|截取封面|系统推荐/.test(context) && !/本地上传|上传图片|上传封面|自定义封面/.test(context)) {
+            score -= 18;
+        }
 
         return score;
     }
 
-    function findCoverFileInput() {
+    function findCoverFileInput({ baselineInputs = null, allowNewInput = false } = {}) {
         const inputs = Array.from(document.querySelectorAll('input[type="file"]'))
             .map((input) => ({
                 input,
-                score: scoreCoverFileInput(input)
+                score: scoreCoverFileInput(input),
+                isNew: Boolean(baselineInputs && !baselineInputs.has(input))
             }))
-            .filter((item) => !item.input.disabled && item.score > 0)
+            .filter((item) => {
+                if (item.input.disabled) {
+                    return false;
+                }
+
+                const accept = String(item.input.getAttribute('accept') || '').toLowerCase();
+                const acceptsImage = accept.includes('image') || /\.(jpg|jpeg|png|webp)/.test(accept);
+                return acceptsImage && (item.score >= 18 || (allowNewInput && item.isNew));
+            })
             .sort((a, b) => b.score - a.score);
 
         return inputs[0]?.input || null;
@@ -1991,11 +2006,42 @@
         return elements[0]?.element || null;
     }
 
-    async function revealCoverFileInput() {
-        let input = findCoverFileInput();
-        if (input) {
-            return input;
+    function findFileInputAssociatedWithEntry(entry) {
+        if (!entry) {
+            return null;
         }
+
+        const candidates = [];
+        const label = entry.closest?.('label');
+        const labelTargetId = label?.getAttribute('for');
+        if (labelTargetId) {
+            const labelledInput = document.getElementById(labelTargetId);
+            if (labelledInput) {
+                candidates.push(labelledInput);
+            }
+        }
+        if (label) {
+            candidates.push(...label.querySelectorAll('input[type="file"]'));
+        }
+
+        let current = entry;
+        for (let i = 0; i < 4 && current; i++) {
+            candidates.push(...current.querySelectorAll?.('input[type="file"]') || []);
+            current = current.parentElement;
+        }
+
+        return candidates.find((input, index, list) => {
+            if (!input || input.disabled || list.indexOf(input) !== index) {
+                return false;
+            }
+            const accept = String(input.getAttribute('accept') || '').toLowerCase();
+            return accept.includes('image') || /\.(jpg|jpeg|png|webp)/.test(accept);
+        }) || null;
+    }
+
+    async function revealCoverFileInput() {
+        const initialInputs = new Set(document.querySelectorAll('input[type="file"]'));
+        const initialStrongInput = findCoverFileInput();
 
         const entryButton = findCoverEntryButton();
         const targets = [
@@ -2007,22 +2053,34 @@
 
         for (const target of targets) {
             clickElement(target);
-            input = await waitFor(findCoverFileInput, 700, 100);
-            if (input) {
-                return input;
-            }
 
             const localUploadEntry = await waitFor(findLocalCoverUploadEntry, 900, 100);
             if (localUploadEntry) {
+                const inputsBeforeLocalUpload = new Set(document.querySelectorAll('input[type="file"]'));
+                const associatedInput = findFileInputAssociatedWithEntry(localUploadEntry);
                 clickElement(getClickableOptionElement(localUploadEntry));
-                input = await waitFor(findCoverFileInput, 1200, 100);
+                const input = await waitFor(() => findCoverFileInput({
+                    baselineInputs: inputsBeforeLocalUpload,
+                    allowNewInput: true
+                }) || associatedInput, 1600, 100);
                 if (input) {
                     return input;
                 }
             }
+
+            const input = findCoverFileInput({
+                baselineInputs: initialInputs,
+                allowNewInput: true
+            });
+            if (input) {
+                return input;
+            }
         }
 
-        return findCoverFileInput();
+        return findCoverFileInput({
+            baselineInputs: initialInputs,
+            allowNewInput: true
+        }) || initialStrongInput;
     }
 
     function getCoverUploadDebug() {
@@ -2092,29 +2150,370 @@
         input.dispatchEvent(new Event('change', { bubbles: true }));
     }
 
-    function findCoverConfirmButton() {
-        const confirmTexts = ['完成', '确定', '确认', '保存'];
-        const buttons = Array.from(document.querySelectorAll('button, div, span'))
-            .map((element) => {
+    function getCoverLabelElements() {
+        return Array.from(document.querySelectorAll('label, div, span, p, h1, h2, h3, h4, h5, h6'))
+            .filter((element) => {
                 if (!isVisible(element)) {
+                    return false;
+                }
+
+                const text = normalizeText(element.textContent).replace(/^\*\s*/, '');
+                if (text !== '封面') {
+                    return false;
+                }
+
+                return !Array.from(element.children).some((child) => {
+                    return normalizeText(child.textContent).replace(/^\*\s*/, '') === '封面';
+                });
+            });
+    }
+
+    function isKnownCoverCropCanvas(element) {
+        if (!(element instanceof HTMLCanvasElement)) {
+            return false;
+        }
+
+        const className = String(element.className || '').toLowerCase();
+        return /lower-canvas|upper-canvas|crop|fabric/.test(className);
+    }
+
+    function findCoverEditorRoot(element) {
+        let current = element;
+        let editorRoot = null;
+        for (let i = 0; i < 10 && current; i++) {
+            const role = String(current.getAttribute?.('role') || '').toLowerCase();
+            const ariaModal = String(current.getAttribute?.('aria-modal') || '').toLowerCase();
+            const className = String(current.className || '').toLowerCase();
+            const attrs = normalizeText([
+                current.getAttribute?.('aria-label'),
+                current.getAttribute?.('title')
+            ].filter(Boolean).join(' '));
+            const looksLikeOverlay = role === 'dialog' || ariaModal === 'true' ||
+                /dialog|modal|popover|mask|crop|cover-editor|image-editor/.test(className);
+
+            if (looksLikeOverlay && /封面|裁剪|预览|cover|crop/i.test(`${attrs} ${normalizeText(current.textContent)}`)) {
+                // Keep walking so a footer/button wrapper cannot be mistaken for the whole editor.
+                editorRoot = current;
+            }
+            current = current.parentElement;
+        }
+
+        return editorRoot;
+    }
+
+    function isInsideCoverEditor(element) {
+        return isKnownCoverCropCanvas(element) || Boolean(findCoverEditorRoot(element));
+    }
+
+    function getCoverMediaFingerprint(element) {
+        if (!element) {
+            return '';
+        }
+
+        const source = normalizeText([
+            element.currentSrc,
+            element.getAttribute?.('src'),
+            element.getAttribute?.('srcset'),
+            element.getAttribute?.('data-src'),
+            element.getAttribute?.('data-url'),
+            window.getComputedStyle(element).backgroundImage
+        ].filter(Boolean).join('|'));
+        let canvasFingerprint = '';
+
+        if (element instanceof HTMLCanvasElement) {
+            try {
+                canvasFingerprint = element.toDataURL('image/jpeg', 0.35);
+            } catch (_error) {
+                canvasFingerprint = '';
+            }
+        }
+
+        const value = `${element.tagName}|${source}|${canvasFingerprint}|${element.naturalWidth || element.width || 0}x${element.naturalHeight || element.height || 0}`;
+        let hash = 2166136261;
+        for (let i = 0; i < value.length; i++) {
+            hash ^= value.charCodeAt(i);
+            hash = Math.imul(hash, 16777619);
+        }
+        return `${element.tagName}:${(hash >>> 0).toString(16)}`;
+    }
+
+    function createCoverPixelSignature(drawable) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 160;
+        canvas.height = 90;
+        const context = canvas.getContext('2d', { willReadFrequently: true });
+        if (!context) {
+            return null;
+        }
+
+        try {
+            context.imageSmoothingEnabled = true;
+            context.imageSmoothingQuality = 'high';
+            context.fillStyle = '#ffffff';
+            context.fillRect(0, 0, canvas.width, canvas.height);
+            context.drawImage(drawable, 0, 0, canvas.width, canvas.height);
+            const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+            const signature = [];
+            // Average blocks instead of sampling single pixels: fine text and
+            // texture must survive the editor's intermediate resizing.
+            for (let y = 0; y < 9; y++) {
+                for (let x = 0; x < 16; x++) {
+                    const sums = [0, 0, 0];
+                    for (let dy = 0; dy < 10; dy++) {
+                        for (let dx = 0; dx < 10; dx++) {
+                            const offset = ((y * 10 + dy) * canvas.width + x * 10 + dx) * 4;
+                            for (let channel = 0; channel < 3; channel++) sums[channel] += pixels[offset + channel];
+                        }
+                    }
+                    signature.push(...sums.map((sum) => sum / 100));
+                }
+            }
+            return signature;
+        } catch (_error) {
+            return null;
+        }
+    }
+
+    async function loadImageForSignature(source, timeout = 2500) {
+        return await new Promise((resolve) => {
+            const image = new Image();
+            let settled = false;
+            const finish = (value) => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                clearTimeout(timer);
+                resolve(value);
+            };
+            const timer = setTimeout(() => finish(null), timeout);
+            image.onload = () => finish(image);
+            image.onerror = () => finish(null);
+            image.crossOrigin = 'anonymous';
+            image.src = source;
+        });
+    }
+
+    async function getCoverFilePixelSignature(file) {
+        const objectUrl = URL.createObjectURL(file);
+        try {
+            const image = await loadImageForSignature(objectUrl);
+            return image ? createCoverPixelSignature(image) : null;
+        } finally {
+            URL.revokeObjectURL(objectUrl);
+        }
+    }
+
+    function getBackgroundImageUrl(element) {
+        const backgroundImage = window.getComputedStyle(element).backgroundImage;
+        const match = String(backgroundImage || '').match(/^url\(["']?(.*?)["']?\)$/);
+        return match?.[1] || '';
+    }
+
+    async function getElementPixelSignature(element) {
+        if (element instanceof HTMLCanvasElement) {
+            return createCoverPixelSignature(element);
+        }
+
+        if (element instanceof HTMLImageElement) {
+            if (!element.complete || !element.naturalWidth || !element.naturalHeight) {
+                return null;
+            }
+            const signature = createCoverPixelSignature(element);
+            if (signature) return signature;
+            const image = await loadImageForSignature(element.currentSrc || element.src);
+            return image ? createCoverPixelSignature(image) : null;
+        }
+
+        const backgroundUrl = getBackgroundImageUrl(element);
+        if (!backgroundUrl) {
+            return null;
+        }
+
+        const image = await loadImageForSignature(backgroundUrl);
+        return image ? createCoverPixelSignature(image) : null;
+    }
+
+    function coverPixelSignaturesMatch(expected, actual) {
+        if (!expected || !actual || expected.length !== actual.length || expected.length === 0) {
+            return false;
+        }
+
+        // A crop editor can dim its lower canvas. Compare spatial content after
+        // bounded brightness correction; a changed canvas alone proves nothing.
+        const expectedMean = expected.reduce((sum, value) => sum + value, 0) / expected.length;
+        const actualMean = actual.reduce((sum, value) => sum + value, 0) / actual.length;
+        const scale = Math.min(1.8, Math.max(0.7, expectedMean / Math.max(1, actualMean)));
+        let totalDifference = 0;
+        for (let i = 0; i < expected.length; i++) {
+            totalDifference += Math.abs(expected[i] - Math.min(255, actual[i] * scale));
+        }
+
+        return totalDifference / expected.length <= 24;
+    }
+
+    function getCoverEditorMediaCandidates() {
+        return Array.from(document.querySelectorAll(
+            'img, canvas, [style*="background-image"], [class*="cover"], [class*="Cover"], [class*="crop"], [class*="Crop"]'
+        ))
+            .filter((element) => {
+                if (!isVisible(element) || (!isInsideCoverEditor(element) && !isKnownCoverCropCanvas(element))) {
+                    return false;
+                }
+
+                const rect = getElementRect(element);
+                const hasDrawableContent = element instanceof HTMLImageElement ||
+                    element instanceof HTMLCanvasElement || Boolean(getBackgroundImageUrl(element));
+                return Boolean(hasDrawableContent && rect && rect.width >= 120 && rect.height >= 68);
+            })
+            .sort((a, b) => {
+                const aRect = getElementRect(a);
+                const bRect = getElementRect(b);
+                return (bRect?.width || 0) * (bRect?.height || 0) -
+                    (aRect?.width || 0) * (aRect?.height || 0);
+            });
+    }
+
+    function getCoverEditorSnapshot() {
+        const candidates = getCoverEditorMediaCandidates();
+        return {
+            elements: candidates,
+            fingerprints: candidates.map(getCoverMediaFingerprint),
+            primaryDescription: candidates[0] ? getElementDescription(candidates[0]) : '未找到裁剪预览'
+        };
+    }
+
+    async function findMatchingCoverMedia(elements, targetSignature) {
+        if (!targetSignature) {
+            return null;
+        }
+
+        for (const element of elements) {
+            const signature = await getElementPixelSignature(element);
+            if (coverPixelSignaturesMatch(targetSignature, signature)) {
+                return element;
+            }
+        }
+
+        return null;
+    }
+
+    async function waitForCoverEditorEvidence(before, targetSignature, timeout = 5000) {
+        const startedAt = Date.now();
+        let latestSnapshot = getCoverEditorSnapshot();
+
+        while (Date.now() - startedAt < timeout) {
+            latestSnapshot = getCoverEditorSnapshot();
+            const exactMatch = await findMatchingCoverMedia(latestSnapshot.elements, targetSignature);
+            if (exactMatch) {
+                return {
+                    ready: true,
+                    exactMatch: true,
+                    snapshot: latestSnapshot
+                };
+            }
+
+            await delay(120);
+        }
+
+        return {
+            ready: false,
+            exactMatch: false,
+            snapshot: latestSnapshot
+        };
+    }
+
+    function getCoverPreviewCandidates() {
+        const labels = getCoverLabelElements();
+        return Array.from(document.querySelectorAll(
+            'img, canvas, [style*="background-image"], [class*="cover"], [class*="Cover"], [class*="poster"], [class*="thumbnail"]'
+        ))
+            .map((element) => {
+                if (!isVisible(element) || isInsideCoverEditor(element) || isKnownCoverCropCanvas(element)) {
                     return null;
                 }
 
-                const text = normalizeText(element.textContent);
-                if (!confirmTexts.includes(text)) {
+                const rect = getElementRect(element);
+                const backgroundUrl = getBackgroundImageUrl(element);
+                const hasDrawableContent = element instanceof HTMLImageElement ||
+                    element instanceof HTMLCanvasElement || Boolean(backgroundUrl);
+                if (!hasDrawableContent || !rect || rect.width < 120 || rect.height < 68) {
+                    return null;
+                }
+
+                const classChain = getClassChain(element, 5);
+                const attrs = normalizeText([
+                    element.className,
+                    element.id,
+                    element.getAttribute?.('alt'),
+                    element.getAttribute?.('aria-label'),
+                    element.getAttribute?.('title'),
+                    element.getAttribute?.('src'),
+                    backgroundUrl
+                ].filter(Boolean).join(' ')).toLowerCase();
+                const hasCoverIdentity = /cover|poster|thumbnail|封面/.test(`${classChain} ${attrs}`);
+                if (labels.length === 0 && !hasCoverIdentity) {
+                    return null;
+                }
+
+                const labelDistance = labels.length > 0
+                    ? labels.reduce((best, label) => {
+                        const labelRect = getElementRect(label);
+                        if (!labelRect) {
+                            return best;
+                        }
+
+                        const verticalDistance = Math.abs(rect.top - labelRect.top);
+                        const horizontalPenalty = rect.right < labelRect.left ? 500 : 0;
+                        return Math.min(best, verticalDistance + horizontalPenalty);
+                    }, Number.POSITIVE_INFINITY)
+                    : Math.max(0, rect.top);
+                if (!Number.isFinite(labelDistance) || labelDistance > 650) {
+                    return null;
+                }
+
+                const coverBonus = hasCoverIdentity ? -180 : 0;
+                const recommendationPenalty = /recommend|system|ai-cover/.test(classChain) ? 260 : 0;
+                const area = rect.width * rect.height;
+                const tinyPenalty = area < 24000 ? 180 : 0;
+
+                return {
+                    element,
+                    score: labelDistance + coverBonus + recommendationPenalty + tinyPenalty,
+                    fingerprint: getCoverMediaFingerprint(element)
+                };
+            })
+            .filter(Boolean)
+            .sort((a, b) => a.score - b.score)
+            .slice(0, 4);
+    }
+
+    function getCoverPreviewSnapshot() {
+        const candidates = getCoverPreviewCandidates();
+        return {
+            elements: candidates.map((candidate) => candidate.element),
+            fingerprints: candidates.map((candidate) => candidate.fingerprint),
+            primaryDescription: candidates[0] ? getElementDescription(candidates[0].element) : '未找到主封面预览'
+        };
+    }
+
+    function findCoverConfirmButton() {
+        const confirmTexts = ['完成', '确定', '确认', '保存'];
+        const buttons = Array.from(document.querySelectorAll('button, [role="button"], div, span'))
+            .map((element) => {
+                if (!isVisible(element) || !confirmTexts.includes(normalizeText(element.textContent))) {
                     return null;
                 }
 
                 const context = getAncestorText(element, 8);
-                const rect = getElementRect(element);
-                const modalBonus = /裁剪|封面|预览|cover|crop/i.test(context) ? -200 : 0;
-                const bottomBonus = rect && rect.top > window.innerHeight * 0.35 ? -40 : 0;
-                const score = (rect ? rect.top : 0) + modalBonus + bottomBonus;
+                if (!/裁剪|封面|预览|cover|crop/i.test(context) || !isInsideCoverEditor(element)) {
+                    return null;
+                }
 
-                return {
-                    element,
-                    score
-                };
+                const rect = getElementRect(element);
+                const nativeButtonBonus = element.tagName === 'BUTTON' || element.getAttribute('role') === 'button' ? -120 : 0;
+                const score = (rect ? rect.top : 0) + nativeButtonBonus;
+                return { element, score };
             })
             .filter(Boolean)
             .sort((a, b) => a.score - b.score);
@@ -2122,19 +2521,283 @@
         return buttons[0]?.element || null;
     }
 
-    async function confirmCoverCropIfNeeded() {
-        await delay(900);
-        const button = findCoverConfirmButton();
-        if (!button) {
-            return false;
-        }
+    function getVisibleCoverUploadError() {
+        const elements = Array.from(document.querySelectorAll(
+            '[role="alert"], [class*="toast"], [class*="message"], [class*="error"], [class*="notice"]'
+        ));
 
-        clickElement(getClickableOptionElement(button));
-        await delay(450);
-        return true;
+        return elements
+            .filter(isVisible)
+            .map((element) => normalizeText(element.textContent))
+            .find((text) => {
+                return /封面|图片|上传/.test(text) && /失败|错误|异常|过大|格式|重试/.test(text);
+            }) || '';
     }
 
-    async function uploadCover(cover) {
+    function isCoverEditorOpen(editorRoot) {
+        if (editorRoot?.isConnected && isVisible(editorRoot)) {
+            return true;
+        }
+
+        // The editor may replace its footer and button while the API request is pending.
+        // A live crop surface proves that the editor itself has not completed yet.
+        return getCoverEditorMediaCandidates().length > 0 || Boolean(findCoverConfirmButton());
+    }
+
+    function parseCoverUploadEventDetail(detail) {
+        try {
+            return typeof detail === 'string' ? JSON.parse(detail) : detail;
+        } catch (_error) {
+            return null;
+        }
+    }
+
+    function createCoverUploadObserver() {
+        const token = window.crypto?.randomUUID?.() ||
+            `cover-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+        const results = [];
+        const waiters = new Set();
+        let acknowledged = false;
+
+        const notifyWaiters = (result) => {
+            for (const resolve of waiters) {
+                resolve(result);
+            }
+            waiters.clear();
+        };
+        const onAck = (event) => {
+            const detail = parseCoverUploadEventDetail(event.detail);
+            if (detail?.token === token) {
+                acknowledged = true;
+            }
+        };
+        const onResult = (event) => {
+            const detail = parseCoverUploadEventDetail(event.detail);
+            if (detail?.token !== token) {
+                return;
+            }
+            acknowledged = true;
+            results.push(detail);
+            notifyWaiters(detail);
+        };
+
+        window.addEventListener(COVER_UPLOAD_ACK_EVENT, onAck);
+        window.addEventListener(COVER_UPLOAD_RESULT_EVENT, onResult);
+        window.dispatchEvent(new CustomEvent(COVER_UPLOAD_WATCH_EVENT, {
+            detail: JSON.stringify({ token })
+        }));
+
+        return {
+            get acknowledged() {
+                return acknowledged;
+            },
+            async waitForResult(timeout = 1200) {
+                if (results.length > 0) {
+                    return results[results.length - 1];
+                }
+                return await new Promise((resolve) => {
+                    let settled = false;
+                    const finish = (result) => {
+                        if (settled) {
+                            return;
+                        }
+                        settled = true;
+                        clearTimeout(timer);
+                        waiters.delete(finish);
+                        resolve(result);
+                    };
+                    const timer = setTimeout(() => finish(null), timeout);
+                    waiters.add(finish);
+                });
+            },
+            stop() {
+                window.removeEventListener(COVER_UPLOAD_ACK_EVENT, onAck);
+                window.removeEventListener(COVER_UPLOAD_RESULT_EVENT, onResult);
+                notifyWaiters(null);
+            }
+        };
+    }
+
+    function getCoverUploadResultError(result) {
+        if (!result) {
+            return '';
+        }
+        if (result.status && (result.status < 200 || result.status >= 300)) {
+            return `封面接口返回 HTTP ${result.status}`;
+        }
+        if (result.code !== 0) {
+            return `封面接口返回 code ${result.code ?? '未知'}${result.message ? `：${result.message}` : ''}`;
+        }
+        if (!result.hasUrl) {
+            return '封面接口未返回封面地址';
+        }
+        return result.message || '封面接口未确认上传成功';
+    }
+
+    async function waitForCoverEditorCompletion(editorRoot, timeout = 8000) {
+        const startedAt = Date.now();
+        let closedSince = 0;
+
+        while (Date.now() - startedAt < timeout) {
+            const uploadError = getVisibleCoverUploadError();
+            if (uploadError) {
+                return {
+                    closed: false,
+                    uploadError
+                };
+            }
+
+            if (!isCoverEditorOpen(editorRoot)) {
+                closedSince ||= Date.now();
+                if (Date.now() - closedSince >= 300) {
+                    return {
+                        closed: true,
+                        uploadError: ''
+                    };
+                }
+            } else {
+                closedSince = 0;
+            }
+
+            await delay(100);
+        }
+
+        return {
+            closed: false,
+            uploadError: ''
+        };
+    }
+
+    async function confirmCoverCropIfNeeded(targetSignature, editorBefore, fileIdentityConfirmed, onProgress = () => {}) {
+        onProgress('正在等待指定封面载入裁剪器…');
+        const button = await waitFor(findCoverConfirmButton, 2600, 100);
+        if (!button) {
+            return {
+                confirmed: false,
+                closed: true,
+                targetPreviewMatched: false,
+                editorPreviewReady: false,
+                fileIdentityConfirmed
+            };
+        }
+
+        const editorEvidence = await waitForCoverEditorEvidence(editorBefore, targetSignature);
+        if (!editorEvidence.ready) {
+            return {
+                confirmed: false,
+                closed: false,
+                targetPreviewMatched: false,
+                editorPreviewReady: false,
+                fileIdentityConfirmed,
+                editorSnapshot: editorEvidence.snapshot,
+                error: '裁剪预览没有显示指定封面'
+            };
+        }
+
+        const editorRoot = findCoverEditorRoot(button) ||
+            findCoverEditorRoot(editorEvidence.snapshot.elements[0]);
+        clickElement(getClickableOptionElement(button));
+        onProgress('已确认裁剪，正在等待封面保存…');
+        const completion = await waitForCoverEditorCompletion(editorRoot);
+        return {
+            confirmed: true,
+            closed: completion.closed,
+            targetPreviewMatched: editorEvidence.exactMatch,
+            editorPreviewReady: true,
+            fileIdentityConfirmed,
+            editorSnapshot: editorEvidence.snapshot,
+            error: completion.uploadError
+        };
+    }
+
+    function getCoverResourceIdentity(value) {
+        try {
+            const url = new URL(value, window.location.href);
+            if (!/^https?:$/.test(url.protocol) || !/(^|\.)hdslb\.com$/.test(url.hostname)) return '';
+            // Bilibili appends @width_height_crop.webp to the uploaded resource.
+            // Keep the full archive path, not just a filename or hostname.
+            return url.pathname.split('@')[0];
+        } catch (_error) {
+            return '';
+        }
+    }
+
+    async function waitForCoverPreviewConfirmation(before, confirmation, targetSignature, uploadResult, timeout = 7500) {
+        const startedAt = Date.now();
+        const previewStableWindow = 2600;
+        let latestSnapshot = getCoverPreviewSnapshot();
+        let stableSince = 0;
+        let acceptedExactMatch = false;
+
+        // A preview appearing near the arrival deadline still gets a full
+        // stability window. Arrival latency is not an upload failure.
+        while (Date.now() - startedAt < timeout + previewStableWindow + 250) {
+            const uploadError = getVisibleCoverUploadError();
+            if (uploadError) {
+                return {
+                    success: false,
+                    uploadError,
+                    snapshot: latestSnapshot
+                };
+            }
+
+            latestSnapshot = getCoverPreviewSnapshot();
+            const editorClosed = !confirmation.confirmed || confirmation.closed;
+            // Only the primary cover counts; matching a recommendation cannot
+            // establish the image that will be submitted with the video.
+            const primary = latestSnapshot.elements[0];
+            const returnedIdentity = getCoverResourceIdentity(uploadResult?.url);
+            const previewSource = primary?.currentSrc || primary?.getAttribute?.('src') || (primary && getBackgroundImageUrl(primary));
+            const sameUploadedResource = Boolean(confirmation.targetPreviewMatched && uploadResult?.ok &&
+                returnedIdentity && returnedIdentity === getCoverResourceIdentity(previewSource));
+            const matchingFinalPreview = sameUploadedResource ? primary :
+                await findMatchingCoverMedia(latestSnapshot.elements.slice(0, 1), targetSignature);
+            const candidateReady = editorClosed && Boolean(matchingFinalPreview);
+
+            if (!candidateReady) {
+                if (stableSince) {
+                    return { success: false, overwritten: true, snapshot: latestSnapshot };
+                }
+                stableSince = 0;
+                acceptedExactMatch = false;
+                if (Date.now() - startedAt >= timeout) break;
+                await delay(150);
+                continue;
+            }
+
+            const now = Date.now();
+            if (!stableSince) {
+                stableSince = now;
+            }
+            // Changing blob/CDN URLs or dimensions does not break stability
+            // when each observation still proves the same target image.
+            acceptedExactMatch = Boolean(matchingFinalPreview);
+
+            if (now - stableSince >= previewStableWindow) {
+                return {
+                    success: true,
+                    uploadError: '',
+                    snapshot: latestSnapshot,
+                    exactPreviewMatched: acceptedExactMatch || Boolean(matchingFinalPreview),
+                    pagePreviewConfirmed: true,
+                    stableFor: now - stableSince
+                };
+            }
+
+            await delay(150);
+        }
+
+        return {
+            success: false,
+            uploadError: '',
+            verificationTimedOut: true,
+            snapshot: latestSnapshot,
+            exactPreviewMatched: false,
+            pagePreviewConfirmed: false
+        };
+    }
+
+    async function uploadCover(cover, onProgress = () => {}) {
         if (!cover || !cover.path) {
             return {
                 field: 'cover',
@@ -2143,7 +2806,8 @@
             };
         }
 
-        const input = await revealCoverFileInput();
+        const previewBefore = getCoverPreviewSnapshot();
+        let input = await revealCoverFileInput();
         if (!input) {
             return {
                 field: 'cover',
@@ -2155,13 +2819,148 @@
 
         try {
             const file = await createCoverFile(cover);
-            setFileInputFiles(input, file);
-            const confirmed = await confirmCoverCropIfNeeded();
+            const targetSignature = await getCoverFilePixelSignature(file);
+            if (!targetSignature) {
+                throw new Error(`无法读取指定封面内容：${cover.filename || cover.path}`);
+            }
+
+            let latestVerification = null;
+            let latestConfirmation = null;
+            let latestInputDescription = getElementDescription(input);
+            let detectedOverwrite = false;
+            let detectedIncompleteSubmission = false;
+            let detectedMissingApiUpload = false;
+            let detectedApiFailure = false;
+            let coverUploadBridgeReady = false;
+            let latestUploadResult = null;
+
+            for (let attempt = 1; attempt <= 2; attempt++) {
+                onProgress(attempt === 1 ? '正在载入指定封面…' : '首次封面未通过校验，正在重试…');
+                latestUploadResult = null;
+                const uploadObserver = createCoverUploadObserver();
+                const editorBefore = getCoverEditorSnapshot();
+                try {
+                    setFileInputFiles(input, file);
+                    latestInputDescription = getElementDescription(input);
+                    const selectedFile = input.files?.[0];
+                    if (!selectedFile || selectedFile.name !== file.name || selectedFile.size !== file.size) {
+                        latestVerification = {
+                            success: false,
+                            uploadError: '指定封面文件未进入上传控件',
+                            snapshot: getCoverPreviewSnapshot()
+                        };
+                        break;
+                    }
+
+                    latestConfirmation = await confirmCoverCropIfNeeded(
+                        targetSignature,
+                        editorBefore,
+                        true,
+                        onProgress
+                    );
+                    latestUploadResult = await uploadObserver.waitForResult(
+                        latestConfirmation.confirmed ? 1200 : 7000
+                    );
+                    coverUploadBridgeReady = coverUploadBridgeReady || uploadObserver.acknowledged;
+
+                    if (latestConfirmation.error) {
+                        latestVerification = {
+                            success: false,
+                            uploadError: latestConfirmation.error,
+                            snapshot: getCoverPreviewSnapshot()
+                        };
+                    } else if (latestUploadResult && !latestUploadResult.ok) {
+                        detectedApiFailure = true;
+                        latestVerification = {
+                            success: false,
+                            uploadError: getCoverUploadResultError(latestUploadResult),
+                            apiUploadFailed: true,
+                            snapshot: getCoverPreviewSnapshot()
+                        };
+                    } else if (!latestUploadResult?.ok) {
+                        detectedMissingApiUpload = true;
+                        latestVerification = {
+                            success: false,
+                            uploadError: '',
+                            apiUploadMissing: true,
+                            snapshot: getCoverPreviewSnapshot()
+                        };
+                    } else if (latestConfirmation.confirmed && !latestConfirmation.closed) {
+                        latestVerification = {
+                            success: false,
+                            uploadError: '',
+                            editorStillOpen: true,
+                            snapshot: getCoverPreviewSnapshot()
+                        };
+                    } else {
+                        onProgress('封面已保存，正在核对主封面（约 3 秒）…');
+                        latestVerification = await waitForCoverPreviewConfirmation(
+                            previewBefore,
+                            latestConfirmation,
+                            targetSignature,
+                            latestUploadResult
+                        );
+                    }
+                } finally {
+                    coverUploadBridgeReady = coverUploadBridgeReady || uploadObserver.acknowledged;
+                    uploadObserver.stop();
+                }
+                detectedOverwrite = detectedOverwrite || Boolean(latestVerification.overwritten);
+                detectedIncompleteSubmission = detectedIncompleteSubmission ||
+                    Boolean(latestVerification.editorStillOpen);
+
+                if (latestVerification.success) {
+                    let successMessage = '已通过 B 站封面接口上传并确认页面封面';
+                    if (attempt > 1 && (detectedMissingApiUpload || detectedApiFailure)) {
+                        successMessage = '封面首次未完成真实上传，已自动重试并确认 B 站接口成功';
+                    } else if (attempt > 1 && detectedIncompleteSubmission) {
+                        successMessage = '封面首次提交未完成，已自动重试并确认编辑器提交';
+                    } else if (attempt > 1 && detectedOverwrite) {
+                        successMessage = '封面首次被页面覆盖，已自动重试并确认稳定';
+                    }
+
+                    return {
+                        field: 'cover',
+                        success: true,
+                        message: successMessage
+                    };
+                }
+
+                if (attempt === 2 || latestVerification.verificationTimedOut) {
+                    break;
+                }
+
+                input = await revealCoverFileInput();
+                if (!input) {
+                    break;
+                }
+            }
 
             return {
                 field: 'cover',
-                success: true,
-                message: confirmed ? '已上传封面并确认裁剪' : '已上传封面，请检查是否需要手动确认裁剪'
+                success: false,
+                message: latestVerification?.verificationTimedOut
+                    ? '封面上传已完成，但未能确认主预览；未重复上传，请检查页面封面'
+                    : latestVerification?.apiUploadMissing
+                    ? '封面上传失败：未收到 B 站封面接口成功响应，已自动重试'
+                    : (latestVerification?.uploadError
+                        ? `封面上传失败：${latestVerification.uploadError}`
+                        : '封面未在投稿页生效，已自动重试，请手动检查'),
+                debug: [
+                    `上传控件：${latestInputDescription}`,
+                    `上传前：${previewBefore.primaryDescription}`,
+                    `上传后：${latestVerification?.snapshot?.primaryDescription || '未找到主封面预览'}`,
+                    `封面接口监听：${coverUploadBridgeReady ? '页面主上下文监听已连接' : '监听桥未响应'}`,
+                    `封面接口结果：${latestUploadResult?.ok
+                        ? `成功（HTTP ${latestUploadResult.status}，code 0，已返回封面地址）`
+                        : (latestUploadResult
+                            ? `失败（HTTP ${latestUploadResult.status || '未知'}，code ${latestUploadResult.code ?? '未知'}${latestUploadResult.message ? `，${latestUploadResult.message}` : ''}）`
+                            : '未收到 /x/vu/web/cover/up 响应')}`,
+                    `提交边界：${latestConfirmation?.closed ? '封面编辑器已关闭' : '封面编辑器仍处于打开或上传状态'}`,
+                    `页面覆盖：${detectedOverwrite ? '检测到 B 站回写默认封面' : '未检测到'}`,
+                    `目标裁剪预览：${latestConfirmation?.targetPreviewMatched ? '像素匹配指定封面' : (latestConfirmation?.editorPreviewReady && latestConfirmation?.fileIdentityConfirmed ? '指定文件已进入控件且裁剪画布已更新' : '未确认')}`,
+                    `裁剪确认：${latestConfirmation?.confirmed ? (latestConfirmation.closed ? '已点击且弹窗关闭' : '已点击但弹窗未关闭') : '未点击'}`
+                ]
             };
         } catch (error) {
             return {
@@ -2241,7 +3040,30 @@
 
         if (payload?.cover) {
             emitProgress('cover', '正在上传封面...', 'notice-line');
-            pushResult('cover', await uploadCover(payload.cover));
+            pushResult('cover', await uploadCover(payload.cover, (message) => emitProgress('cover', message)));
+        }
+
+        // Earlier successful selections can be overwritten by later page updates.
+        // Re-read the display at the end; hidden selected options are not evidence.
+        if (payload?.category) {
+            emitProgress('category', '正在复核最终分区…');
+            const readCategory = () => {
+                const container = getFieldContainer('分区');
+                return getSelectDisplayText(container && findClickableControl(container, '分区'));
+            };
+            if (readCategory() !== payload.category) {
+                await selectFieldOption('分区', payload.category, 'category', `已选择分区：${payload.category}`);
+            }
+            let stable = true;
+            const startedAt = Date.now();
+            while (Date.now() - startedAt < 800) {
+                if (readCategory() !== payload.category) { stable = false; break; }
+                await delay(100);
+            }
+            pushResult('category', {
+                field: 'category', success: stable,
+                message: stable ? `已确认最终分区：${payload.category}` : `最终分区为 ${readCategory() || '未知'}，未确认${payload.category}，请手动检查`
+            });
         }
 
         return {

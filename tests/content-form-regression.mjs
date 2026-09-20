@@ -145,6 +145,8 @@ try {
                 }
             });
             function appendTag(value) {
+                // A late page update overwrites the category after its early success.
+                document.querySelector('#category-select .select-item-cont').textContent = 'vlog';
                 const chip = document.createElement('div');
                 chip.className = 'tag-chip';
                 const label = document.createElement('p');
@@ -205,6 +207,17 @@ try {
         collection: desiredCollection,
         tags: ['健身', '减肥', '训练'].sort()
     });
+    // A page that refuses the correction must never retain the earlier success.
+    await page.evaluate(() => {
+        document.querySelector('#category-select .select-item-cont').textContent = 'vlog';
+        document.querySelector('#category-select .mock-options').addEventListener('click', (event) => {
+            event.stopImmediatePropagation();
+        }, true);
+    });
+    const rejectedCategory = await page.evaluate(() => new Promise((resolve) => {
+        window.__contentMessageListener({ type: 'FILL_UPLOAD_FORM', payload: { category: '健身' } }, {}, resolve);
+    }));
+    assert.equal(rejectedCategory.results.find((result) => result.field === 'category')?.success, false);
     console.log('content form regression: PASS');
 } finally {
     await browser.close();
