@@ -45,9 +45,11 @@ plaintext
 ```plaintext
 bilibili-title-generator/
 ├── images/
-│   ├── icon16.svg
-│   ├── icon48.svg
-│   ├── icon128.svg
+│   ├── icon.svg（可编辑源图）
+│   ├── icon16.png
+│   ├── icon32.png
+│   ├── icon48.png
+│   ├── icon128.png
 ├── covers/
 │   ├── chen-yuxuan.jpg
 │   ├── zu-jiaze.jpg
@@ -64,7 +66,7 @@ bilibili-title-generator/
 
 ### 文件说明
 
-* `images/`：存放扩展程序的图标文件。
+* `images/`：存放扩展图标，深绿底色搭配白色哑铃和薄荷绿播放符号。`icon.svg` 为源图，Chrome 使用 16、32、48、128 像素 PNG；安装 `sharp` 后运行 `node scripts/generate-icons.cjs` 可重新生成。
 * `covers/`：存放按博主和部分训练类型自动选择的投稿封面图。
 * `css/`：存放样式文件。
 * **content.js**：在 B 站投稿页自动加载，负责读取候选标题或文件名文本，并执行投稿页标题、创作声明、分区、标签和封面填写。
@@ -127,6 +129,11 @@ bilibili-title-generator/
 * “填写到 B 站”不会点击 B 站最终发布按钮，提交前仍需人工检查。
 
 ## 更新日志
+
+### v1.29 - 2026-09-20
+
+- 用“哑铃 + 播放”图标替换蓝底白色 B，并保留可编辑的 SVG 源图。
+- 工具栏和扩展管理页改用 Chrome 支持的 PNG 图标，提供 16、32、48、128 像素四种尺寸。
 
 ### v1.28 - 2026-09-20
 
