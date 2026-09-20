@@ -101,6 +101,7 @@ async function verifyCoverUploadBridge() {
             fetchResult: {
                 token: 'fetch-token',
                 transport: 'fetch',
+                bridgeVersion: '1.28',
                 ok: true,
                 status: 200,
                 code: 0,
@@ -111,6 +112,7 @@ async function verifyCoverUploadBridge() {
             xhrResult: {
                 token: 'xhr-token',
                 transport: 'xhr',
+                bridgeVersion: '1.28',
                 ok: true,
                 status: 200,
                 code: 0,
@@ -136,7 +138,8 @@ async function runCoverScenario({
     wrongFinalPreview = false,
     delayedGufaCanvas = false,
     cdnPreview = false,
-    firstPreviewDelay = 300
+    firstPreviewDelay = 300,
+    returnedCdnHost = 'i0.hdslb.com'
 }) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
 
@@ -296,6 +299,7 @@ async function runCoverScenario({
                 });
 
                 document.querySelector('#confirm-cover').addEventListener('click', () => {
+                    window.__lastCoverConfirmAt = Date.now();
                     window.__coverConfirmCount += 1;
                     const commitNumber = window.__coverConfirmCount;
                     const committedTarget = !${JSON.stringify(delayedGufaCanvas)} || window.__targetDrawn;
@@ -345,7 +349,7 @@ async function runCoverScenario({
                                     status: 200,
                                     code: ${JSON.stringify(coverUploadApiMode)} === 'success' ? 0 : -1,
                                     hasUrl: ${JSON.stringify(coverUploadApiMode)} === 'success',
-                                    url: ${JSON.stringify(cdnPreview)} ? 'https://i0.hdslb.com/bfs/archive/test-cover.png' : '',
+                                    url: ${JSON.stringify(cdnPreview)} ? 'https://' + ${JSON.stringify(returnedCdnHost)} + '/bfs/archive/test-cover.png' : '',
                                     message: ${JSON.stringify(coverUploadApiMode)} === 'success' ? '' : 'mock upload failed'
                                 })
                             }));
@@ -378,6 +382,7 @@ async function runCoverScenario({
             }
         }));
 
+        const responseDelay = await page.evaluate(() => Date.now() - window.__lastCoverConfirmAt);
         await page.waitForTimeout(firstCommitGetsOverwritten ? 1800 : 450);
         const pageState = await page.evaluate(() => ({
             selectedInput: window.__selectedCoverInput,
@@ -386,13 +391,21 @@ async function runCoverScenario({
         }));
         console.log('cover scenario:', JSON.stringify({ updatePreview, wrongFinalPreview, delayedGufaCanvas, hideMainPreview, firstCommitGetsOverwritten, firstSubmitStallsInEditor }),
             response.results.find((result) => result.field === 'cover')?.success);
-        return { response, pageState };
+        return { response, pageState, responseDelay };
     } finally {
         await page.close();
     }
 }
 
 try {
+    const alternateCdn = await runCoverScenario({ updatePreview: true, transformedCanvasPreview: true,
+        delayedGufaCanvas: true, cdnPreview: true, withDistractorInput: true, returnedCdnHost: 'archive.biliimg.com' });
+    assert.equal(alternateCdn.response.results.find((result) => result.field === 'cover')?.success, true,
+        JSON.stringify(alternateCdn.response.results));
+    assert.equal(alternateCdn.pageState.confirmCount, 1);
+    const immediateCover = await runCoverScenario({ updatePreview: true });
+    assert.equal(immediateCover.response.results.find((result) => result.field === 'cover')?.success, true);
+    assert.ok(immediateCover.responseDelay < 2000, `必要校验通过后不应继续等待：${immediateCover.responseDelay}ms`);
     const latePreview = await runCoverScenario({ updatePreview: true, firstPreviewDelay: 6500 });
     assert.equal(latePreview.response.results.find((result) => result.field === 'cover')?.success, true);
     assert.equal(latePreview.pageState.confirmCount, 1, '首次预览较晚生效时应继续确认，不应重新上传');
@@ -414,6 +427,11 @@ try {
     const wrongCover = await runCoverScenario({ updatePreview: true, wrongFinalPreview: true });
     assert.equal(wrongCover.response.results.find((result) => result.field === 'cover')?.success,
         false, '接口成功但主封面是视频截图时，不能报告目标封面成功');
+    const wrongDebug = wrongCover.response.results.find((result) => result.field === 'cover').debug.join('\n');
+    assert.match(wrongDebug, /pixelDifference/);
+    assert.match(wrongDebug, /接口图片地址/);
+    assert.match(wrongDebug, /预览候选 1/);
+    assert.ok(!wrongDebug.includes('data:image/png;base64,'), '诊断不能包含内嵌图片全文');
 
     const failedUpload = await runCoverScenario({ updatePreview: false });
     const failedCoverResult = failedUpload.response.results.find((result) => result.field === 'cover');
@@ -478,11 +496,13 @@ try {
     });
     const overwrittenCommitResult = uploadOverwrittenAfterFirstCommit.response.results.find((result) => result.field === 'cover');
     assert.equal(overwrittenCommitResult?.success, true, JSON.stringify(uploadOverwrittenAfterFirstCommit.response.results));
-    assert.equal(overwrittenCommitResult?.message, '封面首次被页面覆盖，已自动重试并确认稳定');
+    assert.equal(overwrittenCommitResult?.message, '已通过 B 站封面接口上传并确认页面封面');
     assert.deepEqual(uploadOverwrittenAfterFirstCommit.pageState, {
         selectedInput: 'cover',
-        previewKind: 'cover',
-        confirmCount: 2
+        // A later change is outside the completed task; no hidden monitoring
+        // or automatic re-upload is allowed after returning success.
+        previewKind: 'default-screenshot',
+        confirmCount: 1
     });
 
     const uploadStalledInEditorAfterFirstSubmit = await runCoverScenario({

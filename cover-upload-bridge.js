@@ -73,6 +73,7 @@
         emit(RESULT_EVENT, {
             token,
             transport,
+            bridgeVersion: '1.28',
             ok,
             status: numericStatus,
             code,

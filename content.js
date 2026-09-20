@@ -2274,7 +2274,7 @@
         }
     }
 
-    async function loadImageForSignature(source, timeout = 2500) {
+    async function loadImageForSignature(source, timeout = 2500, diagnostic = {}) {
         return await new Promise((resolve) => {
             const image = new Image();
             let settled = false;
@@ -2286,9 +2286,15 @@
                 clearTimeout(timer);
                 resolve(value);
             };
-            const timer = setTimeout(() => finish(null), timeout);
+            const timer = setTimeout(() => {
+                diagnostic.reason = '图片读取超时';
+                finish(null);
+            }, timeout);
             image.onload = () => finish(image);
-            image.onerror = () => finish(null);
+            image.onerror = () => {
+                diagnostic.reason = '图片读取失败（可能是跨域限制、网络或图片解码失败）';
+                finish(null);
+            };
             image.crossOrigin = 'anonymous';
             image.src = source;
         });
@@ -2310,33 +2316,41 @@
         return match?.[1] || '';
     }
 
-    async function getElementPixelSignature(element) {
+    async function getElementPixelSignature(element, diagnostic = {}) {
         if (element instanceof HTMLCanvasElement) {
-            return createCoverPixelSignature(element);
+            const signature = createCoverPixelSignature(element);
+            if (!signature) diagnostic.reason = '画布像素不可读';
+            return signature;
         }
 
         if (element instanceof HTMLImageElement) {
             if (!element.complete || !element.naturalWidth || !element.naturalHeight) {
+                diagnostic.reason = '主图未加载完成或尺寸为零';
                 return null;
             }
             const signature = createCoverPixelSignature(element);
             if (signature) return signature;
-            const image = await loadImageForSignature(element.currentSrc || element.src);
-            return image ? createCoverPixelSignature(image) : null;
+            const image = await loadImageForSignature(element.currentSrc || element.src, 2500, diagnostic);
+            const retriedSignature = image ? createCoverPixelSignature(image) : null;
+            if (image && !retriedSignature) diagnostic.reason = '图片已加载但像素不可读';
+            return retriedSignature;
         }
 
         const backgroundUrl = getBackgroundImageUrl(element);
         if (!backgroundUrl) {
+            diagnostic.reason = '元素没有可读取的图片或背景图地址';
             return null;
         }
 
-        const image = await loadImageForSignature(backgroundUrl);
-        return image ? createCoverPixelSignature(image) : null;
+        const image = await loadImageForSignature(backgroundUrl, 2500, diagnostic);
+        const signature = image ? createCoverPixelSignature(image) : null;
+        if (image && !signature) diagnostic.reason = '背景图已加载但像素不可读';
+        return signature;
     }
 
-    function coverPixelSignaturesMatch(expected, actual) {
+    function getCoverPixelDifference(expected, actual) {
         if (!expected || !actual || expected.length !== actual.length || expected.length === 0) {
-            return false;
+            return null;
         }
 
         // A crop editor can dim its lower canvas. Compare spatial content after
@@ -2349,7 +2363,12 @@
             totalDifference += Math.abs(expected[i] - Math.min(255, actual[i] * scale));
         }
 
-        return totalDifference / expected.length <= 24;
+        return totalDifference / expected.length;
+    }
+
+    function coverPixelSignaturesMatch(expected, actual) {
+        const difference = getCoverPixelDifference(expected, actual);
+        return difference !== null && difference <= 24;
     }
 
     function getCoverEditorMediaCandidates() {
@@ -2713,7 +2732,7 @@
     function getCoverResourceIdentity(value) {
         try {
             const url = new URL(value, window.location.href);
-            if (!/^https?:$/.test(url.protocol) || !/(^|\.)hdslb\.com$/.test(url.hostname)) return '';
+            if (!/^https?:$/.test(url.protocol) || !/(^|\.)(hdslb|biliimg)\.com$/.test(url.hostname)) return '';
             // Bilibili appends @width_height_crop.webp to the uploaded resource.
             // Keep the full archive path, not just a filename or hostname.
             return url.pathname.split('@')[0];
@@ -2722,16 +2741,43 @@
         }
     }
 
+    function getCoverPreviewSource(element) {
+        return element?.currentSrc || element?.getAttribute?.('src') ||
+            (element && getBackgroundImageUrl(element)) || '';
+    }
+
+    function describeCoverUrl(value) {
+        if (!value) return '缺失';
+        if (/^data:/i.test(value)) return `[内嵌图片，长度 ${value.length}]`;
+        if (/^blob:/i.test(value)) return String(value).slice(0, 160);
+        try {
+            const url = new URL(value, window.location.href);
+            // The resource path is sufficient for debugging. Do not expose
+            // query tokens, credentials, or full inline image contents.
+            return `${url.protocol}//${url.host}${url.pathname}`.slice(0, 600);
+        } catch (_error) {
+            return '[无法解析地址]';
+        }
+    }
+
     async function waitForCoverPreviewConfirmation(before, confirmation, targetSignature, uploadResult, timeout = 7500) {
         const startedAt = Date.now();
-        const previewStableWindow = 2600;
         let latestSnapshot = getCoverPreviewSnapshot();
-        let stableSince = 0;
-        let acceptedExactMatch = false;
+        let checks = 0;
+        let latestEvidence = null;
+        const transitions = [];
+        let previousState = '';
+        const diagnostics = () => [
+            `主预览校验：${checks} 次，耗时 ${Date.now() - startedAt}ms，等待预算 ${timeout}ms`,
+            `接口图片地址：${describeCoverUrl(uploadResult?.url)}；资源路径：${getCoverResourceIdentity(uploadResult?.url) || '缺失或不支持的域名/格式'}`,
+            `主预览证据：${JSON.stringify(latestEvidence)}`,
+            ...latestSnapshot.elements.map((element, index) => `预览候选 ${index + 1}${index === 0 ? '（用于校验）' : ''}：${getElementDescription(element)}；图片=${describeCoverUrl(getCoverPreviewSource(element))}；资源=${getCoverResourceIdentity(getCoverPreviewSource(element)) || '无法标准化'}`),
+            `状态变化（最多 8 条）：${transitions.join(' → ') || '无'}`
+        ];
 
-        // A preview appearing near the arrival deadline still gets a full
-        // stability window. Arrival latency is not an upload failure.
-        while (Date.now() - startedAt < timeout + previewStableWindow + 250) {
+        // Wait only for the first verified target preview, not an additional
+        // observation period. No monitor remains after this function returns.
+        while (Date.now() - startedAt < timeout) {
             const uploadError = getVisibleCoverUploadError();
             if (uploadError) {
                 return {
@@ -2742,55 +2788,57 @@
             }
 
             latestSnapshot = getCoverPreviewSnapshot();
+            checks += 1;
             const editorClosed = !confirmation.confirmed || confirmation.closed;
             // Only the primary cover counts; matching a recommendation cannot
             // establish the image that will be submitted with the video.
             const primary = latestSnapshot.elements[0];
             const returnedIdentity = getCoverResourceIdentity(uploadResult?.url);
-            const previewSource = primary?.currentSrc || primary?.getAttribute?.('src') || (primary && getBackgroundImageUrl(primary));
+            const previewSource = getCoverPreviewSource(primary);
             const sameUploadedResource = Boolean(confirmation.targetPreviewMatched && uploadResult?.ok &&
                 returnedIdentity && returnedIdentity === getCoverResourceIdentity(previewSource));
-            const matchingFinalPreview = sameUploadedResource ? primary :
-                await findMatchingCoverMedia(latestSnapshot.elements.slice(0, 1), targetSignature);
+            const pixelDiagnostic = {};
+            const signature = !sameUploadedResource && primary
+                ? await getElementPixelSignature(primary, pixelDiagnostic) : null;
+            const difference = getCoverPixelDifference(targetSignature, signature);
+            const matchingFinalPreview = sameUploadedResource || (difference !== null && difference <= 24);
+            latestEvidence = {
+                elementFound: Boolean(primary), source: describeCoverUrl(previewSource),
+                resource: getCoverResourceIdentity(previewSource) || '无法标准化',
+                addressMatched: sameUploadedResource,
+                pixelCheck: sameUploadedResource ? '地址匹配，无需读取像素' :
+                    (!primary ? '未找到主预览' : pixelDiagnostic.reason || (difference === null ? '无像素数据' : '已读取')),
+                pixelDifference: difference === null ? null : Number(difference.toFixed(2)), threshold: 24,
+                imageComplete: primary instanceof HTMLImageElement ? primary.complete : null,
+                naturalSize: primary instanceof HTMLImageElement ? `${primary.naturalWidth}x${primary.naturalHeight}` : null
+            };
+            const state = JSON.stringify(latestEvidence);
+            if (state !== previousState) {
+                if (transitions.length < 8) transitions.push(`${Date.now() - startedAt}ms ${state}`);
+                previousState = state;
+            }
             const candidateReady = editorClosed && Boolean(matchingFinalPreview);
 
             if (!candidateReady) {
-                if (stableSince) {
-                    return { success: false, overwritten: true, snapshot: latestSnapshot };
-                }
-                stableSince = 0;
-                acceptedExactMatch = false;
-                if (Date.now() - startedAt >= timeout) break;
                 await delay(150);
                 continue;
             }
 
-            const now = Date.now();
-            if (!stableSince) {
-                stableSince = now;
-            }
-            // Changing blob/CDN URLs or dimensions does not break stability
-            // when each observation still proves the same target image.
-            acceptedExactMatch = Boolean(matchingFinalPreview);
-
-            if (now - stableSince >= previewStableWindow) {
-                return {
-                    success: true,
-                    uploadError: '',
-                    snapshot: latestSnapshot,
-                    exactPreviewMatched: acceptedExactMatch || Boolean(matchingFinalPreview),
-                    pagePreviewConfirmed: true,
-                    stableFor: now - stableSince
-                };
-            }
-
-            await delay(150);
+            return {
+                success: true,
+                uploadError: '',
+                snapshot: latestSnapshot,
+                exactPreviewMatched: Boolean(matchingFinalPreview),
+                pagePreviewConfirmed: true,
+                diagnostics: diagnostics()
+            };
         }
 
         return {
             success: false,
             uploadError: '',
             verificationTimedOut: true,
+            diagnostics: diagnostics(),
             snapshot: latestSnapshot,
             exactPreviewMatched: false,
             pagePreviewConfirmed: false
@@ -2827,7 +2875,6 @@
             let latestVerification = null;
             let latestConfirmation = null;
             let latestInputDescription = getElementDescription(input);
-            let detectedOverwrite = false;
             let detectedIncompleteSubmission = false;
             let detectedMissingApiUpload = false;
             let detectedApiFailure = false;
@@ -2893,7 +2940,7 @@
                             snapshot: getCoverPreviewSnapshot()
                         };
                     } else {
-                        onProgress('封面已保存，正在核对主封面（约 3 秒）…');
+                        onProgress('封面已保存，正在确认主封面…');
                         latestVerification = await waitForCoverPreviewConfirmation(
                             previewBefore,
                             latestConfirmation,
@@ -2905,7 +2952,6 @@
                     coverUploadBridgeReady = coverUploadBridgeReady || uploadObserver.acknowledged;
                     uploadObserver.stop();
                 }
-                detectedOverwrite = detectedOverwrite || Boolean(latestVerification.overwritten);
                 detectedIncompleteSubmission = detectedIncompleteSubmission ||
                     Boolean(latestVerification.editorStillOpen);
 
@@ -2915,8 +2961,6 @@
                         successMessage = '封面首次未完成真实上传，已自动重试并确认 B 站接口成功';
                     } else if (attempt > 1 && detectedIncompleteSubmission) {
                         successMessage = '封面首次提交未完成，已自动重试并确认编辑器提交';
-                    } else if (attempt > 1 && detectedOverwrite) {
-                        successMessage = '封面首次被页面覆盖，已自动重试并确认稳定';
                     }
 
                     return {
@@ -2947,6 +2991,8 @@
                         ? `封面上传失败：${latestVerification.uploadError}`
                         : '封面未在投稿页生效，已自动重试，请手动检查'),
                 debug: [
+                    `诊断版本：cover-v1.28；扩展版本：${chrome.runtime.getManifest?.().version || '未知'}；目标文件：${file.name}（${file.size} bytes，${file.type}）`,
+                    `监听桥版本：${latestUploadResult?.bridgeVersion || '未知/旧版桥，请确认扩展更新后已刷新投稿页'}`,
                     `上传控件：${latestInputDescription}`,
                     `上传前：${previewBefore.primaryDescription}`,
                     `上传后：${latestVerification?.snapshot?.primaryDescription || '未找到主封面预览'}`,
@@ -2957,9 +3003,9 @@
                             ? `失败（HTTP ${latestUploadResult.status || '未知'}，code ${latestUploadResult.code ?? '未知'}${latestUploadResult.message ? `，${latestUploadResult.message}` : ''}）`
                             : '未收到 /x/vu/web/cover/up 响应')}`,
                     `提交边界：${latestConfirmation?.closed ? '封面编辑器已关闭' : '封面编辑器仍处于打开或上传状态'}`,
-                    `页面覆盖：${detectedOverwrite ? '检测到 B 站回写默认封面' : '未检测到'}`,
                     `目标裁剪预览：${latestConfirmation?.targetPreviewMatched ? '像素匹配指定封面' : (latestConfirmation?.editorPreviewReady && latestConfirmation?.fileIdentityConfirmed ? '指定文件已进入控件且裁剪画布已更新' : '未确认')}`,
-                    `裁剪确认：${latestConfirmation?.confirmed ? (latestConfirmation.closed ? '已点击且弹窗关闭' : '已点击但弹窗未关闭') : '未点击'}`
+                    `裁剪确认：${latestConfirmation?.confirmed ? (latestConfirmation.closed ? '已点击且弹窗关闭' : '已点击但弹窗未关闭') : '未点击'}`,
+                    ...(latestVerification?.diagnostics || [])
                 ]
             };
         } catch (error) {
