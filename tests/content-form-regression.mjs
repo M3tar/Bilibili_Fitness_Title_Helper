@@ -10,7 +10,7 @@ const { chromium } = require('playwright');
 const testDirectory = path.dirname(fileURLToPath(import.meta.url));
 const projectDirectory = path.dirname(testDirectory);
 const contentScriptPath = path.join(projectDirectory, 'content.js');
-const desiredCollection = '「完整版」祖嘉泽·有氧健身（2026）';
+const desiredCollection = '「完整版」欧阳·Give Me Five 直播回放';
 const browserExecutable = [
     process.env.BILIBILI_TEST_BROWSER,
     chromium.executablePath(),
@@ -181,7 +181,7 @@ try {
         const keepPortOpen = listener({
             type: 'FILL_UPLOAD_FORM',
             payload: {
-                title: '「2026-09-07 周一｜臀腿肌力」张峰-Give Me Five 直播回放录屏完整版',
+                title: '「2026-09-07 周一｜臀腿肌力」欧阳-Give Me Five 直播回放录屏完整版',
                 category: '健身',
                 collection,
                 tags: ['减肥', '健身', '训练']

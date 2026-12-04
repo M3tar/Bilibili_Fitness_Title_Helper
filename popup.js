@@ -54,16 +54,16 @@ document.addEventListener('DOMContentLoaded', function() {
             path: 'covers/chen-yuxuan.jpg',
             filename: 'chen-yuxuan.jpg'
         },
-        '张峰': {
-            path: 'covers/zhang-feng.png',
-            filename: 'zhang-feng.png'
+        '欧阳': {
+            path: 'covers/ouyang-workout-label-16x9.jpg',
+            filename: 'ouyang-workout-label-16x9.jpg'
         }
     };
-    const ZHANG_GUFA_COVER_CONFIG = {
-        path: 'covers/zhang-feng-gufa.png',
-        filename: 'zhang-feng-gufa.png'
+    const OUYANG_GUFA_COVER_CONFIG = {
+        path: 'covers/ouyang-gufa-label-16x9.jpg',
+        filename: 'ouyang-gufa-label-16x9.jpg'
     };
-    const ZHANG_TRAINING_OPTIONS_BY_DAY = {
+    const OUYANG_TRAINING_OPTIONS_BY_DAY = {
         2: ['古法健身', '手臂训练'],
         4: ['古法健身', '核心肌力'],
         5: ['古法健身', '手臂核心', '有氧双冠', '沉浸有氧']
@@ -117,7 +117,7 @@ document.addEventListener('DOMContentLoaded', function() {
         return [
             { name: '祖嘉泽', enabled: true },
             { name: '陈玉轩', enabled: showChen },
-            { name: '张峰', enabled: true }
+            { name: '欧阳', enabled: true }
         ];
     }
 
@@ -169,9 +169,9 @@ document.addEventListener('DOMContentLoaded', function() {
             return `「${dateStr}｜${time}」祖嘉泽有氧健身 直播回放录屏完整版`;
         }
 
-        if (trainer === '张峰') {
+        if (trainer === '欧阳') {
             const trainingType = getCurrentTrainingType();
-            return `「${dateStr}｜${trainingType}」张峰-Give Me Five 直播回放录屏完整版`;
+            return `「${dateStr}｜${trainingType}」欧阳-Give Me Five 直播回放录屏完整版`;
         }
 
         const trainingType = getTrainingType(trainer, weekDay);
@@ -351,7 +351,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 markManualAdjustment('已手动调整博主，将按当前选择填写');
 
                 // 根据选择的博主显示/隐藏时间段选择
-                if (selectedTrainer === '陈玉轩' || selectedTrainer === '张峰') {
+                if (selectedTrainer === '陈玉轩' || selectedTrainer === '欧阳') {
                     selectedTime = '晚间';
                     timeGroup.classList.add('hidden');
                 } else {
@@ -417,8 +417,8 @@ document.addEventListener('DOMContentLoaded', function() {
 
     // 更新有氧选择组的显示状态
     function updateAerobicGroup() {
-        const options = getZhangTrainingOptions(selectedDate?.getDay());
-        if (selectedTrainer === '张峰' && options.length > 0) {
+        const options = getOuyangTrainingOptions(selectedDate?.getDay());
+        if (selectedTrainer === '欧阳' && options.length > 0) {
             if (!options.includes(selectedAerobic)) {
                 selectedAerobic = options[0];
             }
@@ -434,12 +434,12 @@ document.addEventListener('DOMContentLoaded', function() {
             return;
         }
 
-        collectionNote.classList.toggle('hidden', selectedTrainer !== '张峰');
+        collectionNote.classList.toggle('hidden', selectedTrainer !== '欧阳');
     }
 
     // 初始化trainer状态
     function updateTrainerUI() {
-        if (selectedTrainer === '陈玉轩' || selectedTrainer === '张峰') {
+        if (selectedTrainer === '陈玉轩' || selectedTrainer === '欧阳') {
             selectedTime = '晚间';
             timeGroup.classList.add('hidden');
         } else {
@@ -661,6 +661,12 @@ document.addEventListener('DOMContentLoaded', function() {
 
     function inferTrainerFromText(text) {
         const value = String(text || '');
+        if (value.includes('欧阳')) {
+            return '欧阳';
+        }
+        if (value.includes('张峰')) {
+            return null;
+        }
         if (
             value.includes('祖嘉泽') ||
             value.includes('跟练七天看变化') ||
@@ -671,12 +677,12 @@ document.addEventListener('DOMContentLoaded', function() {
         }
 
         if (
-            value.includes('张峰') ||
+            /give\s*me\s*five/i.test(value) ||
             value.includes('夜猫子专属') ||
             value.includes('减脂增肌操') ||
             value.includes('古法健身')
         ) {
-            return '张峰';
+            return '欧阳';
         }
 
         return null;
@@ -768,7 +774,7 @@ document.addEventListener('DOMContentLoaded', function() {
             };
         }
 
-        if (selectedTrainer === '张峰') {
+        if (selectedTrainer === '欧阳') {
             const trainingType = getCurrentTrainingType();
             return {
                 text: trainingType ? `训练类型：${trainingType}` : '训练类型：未配置',
@@ -1106,7 +1112,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 4: '复合训练',
                 5: '腰腹塑形'
             },
-            '张峰': {
+            '欧阳': {
                 1: '臀腿肌力',
                 2: '手臂训练',
                 3: '肩背肌力',
@@ -1117,17 +1123,17 @@ document.addEventListener('DOMContentLoaded', function() {
         return trainingMaps[trainer]?.[weekDay] || '';
     }
 
-    function getZhangTrainingOptions(weekDay) {
-        return ZHANG_TRAINING_OPTIONS_BY_DAY[weekDay] || [];
+    function getOuyangTrainingOptions(weekDay) {
+        return OUYANG_TRAINING_OPTIONS_BY_DAY[weekDay] || [];
     }
 
-    function getSelectedZhangTrainingType(weekDay) {
-        const options = getZhangTrainingOptions(weekDay);
+    function getSelectedOuyangTrainingType(weekDay) {
+        const options = getOuyangTrainingOptions(weekDay);
         if (options.length > 0) {
             return options.includes(selectedAerobic) ? selectedAerobic : options[0];
         }
 
-        return getTrainingType('张峰', weekDay);
+        return getTrainingType('欧阳', weekDay);
     }
 
     function getCurrentTrainingType() {
@@ -1135,8 +1141,8 @@ document.addEventListener('DOMContentLoaded', function() {
             return '';
         }
 
-        if (selectedTrainer === '张峰') {
-            return getSelectedZhangTrainingType(selectedDate.getDay());
+        if (selectedTrainer === '欧阳') {
+            return getSelectedOuyangTrainingType(selectedDate.getDay());
         }
 
         return getTrainingType(selectedTrainer, selectedDate.getDay());
@@ -1152,26 +1158,16 @@ document.addEventListener('DOMContentLoaded', function() {
             return `「完整版」祖嘉泽·有氧健身（${year}）`;
         }
 
-        if (selectedTrainer !== '张峰') {
-            return null;
-        }
-
-        const trainingType = getCurrentTrainingType();
-        if (!trainingType) {
-            return null;
-        }
-
-        const collectionType = trainingType === '古法健身' ? '古法健身' : '力量训练';
-        return `「完整版」张峰·${collectionType}（${year}）`;
+        return selectedTrainer === '欧阳' ? '「完整版」欧阳·Give Me Five 直播回放' : null;
     }
 
     function getCoverConfig() {
         if (
-            selectedTrainer === '张峰' &&
+            selectedTrainer === '欧阳' &&
             selectedDate &&
             getCurrentTrainingType() === '古法健身'
         ) {
-            return ZHANG_GUFA_COVER_CONFIG;
+            return OUYANG_GUFA_COVER_CONFIG;
         }
 
         return COVER_CONFIG_BY_TRAINER[selectedTrainer] || null;
